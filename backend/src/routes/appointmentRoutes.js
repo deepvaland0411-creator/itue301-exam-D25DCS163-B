@@ -4,10 +4,17 @@ const Appointment = require('../models/Appointment');
 const Doctor = require('../models/Doctor');
 const { authGuard } = require('../middleware/authGuard');
 const authorize = require('../middleware/authorize');
+const validateAppointment = require('../middleware/validateAppointment');
 const { calculateFee, STATUS_TRANSITIONS } = require('../utils/constants');
 const { appEvents } = require('../utils/events');
 
 const router = express.Router();
+
+const NEXT_PROGRESS_STATUS = {
+  booked: 'checked-in',
+  'checked-in': 'in-consultation',
+  'in-consultation': 'completed',
+};
 
 async function generateAppointmentNo() {
   const latest = await Appointment.findOne({}, { appointmentNo: 1 })
@@ -33,96 +40,94 @@ function findAppointmentQuery(identifier) {
   return { appointmentNo: identifier };
 }
 
-// POST /api/v1/appointments (book appointment)
-router.post('/', authGuard, authorize('patient', 'admin'), async (req, res, next) => {
-  try {
-    const { doctorId, date, timeSlot, visitType } = req.body;
+// POST /api/v1/appointments (Patient only)
+router.post(
+  '/',
+  authGuard,
+  authorize('patient'),
+  validateAppointment,
+  async (req, res, next) => {
+    try {
+      const { doctorId, date, timeSlot, visitType } = req.body;
 
-    if (!doctorId) {
-      return res.status(400).json({
-        success: false,
-        message: 'Doctor selection is required.',
+      const doctor = await Doctor.findById(doctorId);
+      if (!doctor) {
+        return res.status(404).json({
+          success: false,
+          message: 'Selected doctor not found.',
+        });
+      }
+
+      if (!doctor.isAvailable) {
+        return res.status(400).json({
+          success: false,
+          message: `${doctor.name} is currently unavailable for bookings.`,
+        });
+      }
+
+      const existingSlot = await Appointment.findOne({
+        doctorId,
+        date,
+        timeSlot,
+        status: { $ne: 'cancelled' },
+      }).lean();
+
+      if (existingSlot) {
+        return res.status(409).json({
+          success: false,
+          message: `${doctor.name} is already booked on ${date} at ${timeSlot}. Please pick another slot.`,
+        });
+      }
+
+      const fee = calculateFee(doctor.consultationFee, visitType);
+      const appointmentNo = await generateAppointmentNo();
+
+      const appointment = await Appointment.create({
+        appointmentNo,
+        patientId: req.user.id,
+        doctorId: doctor._id,
+        date,
+        timeSlot,
+        visitType,
+        fee,
+        status: 'booked',
       });
-    }
 
-    const doctor = await Doctor.findById(doctorId);
-    if (!doctor) {
-      return res.status(404).json({
-        success: false,
-        message: 'Selected doctor not found.',
+      await appointment.populate([
+        { path: 'doctorId', select: 'name specialization consultationFee' },
+        { path: 'patientId', select: 'name email phone' },
+      ]);
+
+      appEvents.emit('appointment:booked', {
+        appointmentNo: appointment.appointmentNo,
+        patientId: req.user.id,
+        doctorId: doctor._id.toString(),
+        doctorName: doctor.name,
+        date: appointment.date,
+        timeSlot: appointment.timeSlot,
+        visitType: appointment.visitType,
+        fee: appointment.fee,
       });
-    }
 
-    if (!doctor.isAvailable) {
-      return res.status(400).json({
-        success: false,
-        message: `${doctor.name} is currently unavailable for bookings.`,
+      return res.status(201).json({
+        success: true,
+        data: appointment,
       });
+    } catch (err) {
+      return next(err);
     }
-
-    const existingSlot = await Appointment.findOne({
-      doctorId,
-      date,
-      timeSlot,
-      status: { $ne: 'cancelled' },
-    }).lean();
-
-    if (existingSlot) {
-      return res.status(409).json({
-        success: false,
-        message: `${doctor.name} is already booked on ${date} at ${timeSlot}. Please pick another slot.`,
-      });
-    }
-
-    const fee = calculateFee(doctor.consultationFee, visitType);
-    const appointmentNo = await generateAppointmentNo();
-
-    const appointment = await Appointment.create({
-      appointmentNo,
-      patientId: req.user.id,
-      doctorId: doctor._id,
-      date,
-      timeSlot,
-      visitType,
-      fee,
-      status: 'booked',
-    });
-
-    await appointment.populate([
-      { path: 'doctorId', select: 'name specialization consultationFee' },
-      { path: 'patientId', select: 'name email phone' },
-    ]);
-
-    // Asynchronous non-blocking background work via EventEmitter
-    appEvents.emit('appointment:booked', {
-      appointmentNo: appointment.appointmentNo,
-      patientId: req.user.id,
-      doctorId: doctor._id.toString(),
-      doctorName: doctor.name,
-      date: appointment.date,
-      timeSlot: appointment.timeSlot,
-      visitType: appointment.visitType,
-      fee: appointment.fee,
-    });
-
-    return res.status(201).json({
-      success: true,
-      data: appointment,
-    });
-  } catch (err) {
-    return next(err);
   }
-});
+);
 
-// GET /api/v1/appointments/my (logged-in patient's appointments)
-router.get('/my', authGuard, async (req, res, next) => {
+// GET /api/v1/appointments/my (Patient only)
+router.get('/my', authGuard, authorize('patient'), async (req, res, next) => {
   try {
     const appointments = await Appointment.find({ patientId: req.user.id })
       .populate('doctorId', 'name specialization consultationFee')
       .sort({ date: -1, timeSlot: 1, createdAt: -1 })
       .lean();
 
-    return res.json({
+    return res.status(200).json({
       success: true,
       data: appointments,
     });
@@ -131,7 +136,7 @@ router.get('/my', authGuard, async (req, res, next) => {
   }
 });
 
-// GET /api/v1/appointments/doctor (doctor queue & appointments)
+// GET /api/v1/appointments/doctor (Doctor queue & appointments)
 router.get('/doctor', authGuard, authorize('doctor', 'admin'), async (req, res, next) => {
   try {
     const { date, status, doctorId } = req.query;
@@ -158,7 +163,7 @@ router.get('/doctor', authGuard, authorize('doctor', 'admin'), async (req, res, 
       .sort({ date: 1, timeSlot: 1 })
       .lean();
 
-    return res.json({
+    return res.status(200).json({
       success: true,
       doctorProfile,
       data: appointments,
@@ -168,21 +173,13 @@ router.get('/doctor', authGuard, authorize('doctor', 'admin'), async (req, res, 
   }
 });
 
-// PATCH /api/v1/appointments/:identifier/status (doctor or admin advances visit status)
+// PATCH /api/v1/appointments/:identifier/status (Doctor only - advance status)
 router.patch(
   '/:identifier/status',
   authGuard,
-  authorize('doctor', 'admin'),
+  authorize('doctor'),
   async (req, res, next) => {
     try {
-      const { status: nextStatus } = req.body;
-      if (!nextStatus) {
-        return res.status(400).json({
-          success: false,
-          message: 'New status is required.',
-        });
-      }
-
       const appointment = await Appointment.findOne(
         findAppointmentQuery(req.params.identifier)
       );
@@ -191,6 +188,16 @@ router.patch(
         return res.status(404).json({
           success: false,
           message: 'Appointment not found.',
+        });
+      }
+
+      const nextStatus =
+        req.body?.status || NEXT_PROGRESS_STATUS[appointment.status];
+
+      if (!nextStatus) {
+        return res.status(400).json({
+          success: false,
+          message: `Cannot advance appointment from '${appointment.status}'.`,
         });
       }
 
@@ -217,7 +224,7 @@ router.patch(
         newStatus: nextStatus,
       });
 
-      return res.json({
+      return res.status(200).json({
         success: true,
         data: appointment,
       });
@@ -227,7 +234,7 @@ router.patch(
   }
 );
 
-// PATCH /api/v1/appointments/:identifier/cancel (patient cancels own booked appointment, or doctor/admin)
+// PATCH /api/v1/appointments/:identifier/cancel (Owner only)
 router.patch('/:identifier/cancel', authGuard, async (req, res, next) => {
   try {
     const appointment = await Appointment.findOne(
@@ -241,10 +248,7 @@ router.patch('/:identifier/cancel', authGuard, async (req, res, next) => {
       });
     }
 
-    const isOwner = appointment.patientId.toString() === req.user.id;
-    const isStaff = req.user.role === 'doctor' || req.user.role === 'admin';
-
-    if (!isOwner && !isStaff) {
+    if (appointment.patientId.toString() !== req.user.id) {
       return res.status(403).json({
         success: false,
         message: 'Access denied: you can only cancel your own appointments.',
@@ -272,7 +276,7 @@ router.patch('/:identifier/cancel', authGuard, async (req, res, next) => {
       timeSlot: appointment.timeSlot,
     });
 
-    return res.json({
+    return res.status(200).json({
       success: true,
       data: appointment,
     });
@@ -282,4 +286,3 @@ router.patch('/:identifier/cancel', authGuard, async (req, res, next) => {
 });
 
 module.exports = router;
-

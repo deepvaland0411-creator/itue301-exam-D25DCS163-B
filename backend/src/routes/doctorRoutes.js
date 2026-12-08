@@ -11,7 +11,7 @@ const {
 
 const router = express.Router();
 
-// GET /api/v1/doctors (cached with node-cache)
+// GET /api/v1/doctors (Public - cached with node-cache)
 router.get('/', async (req, res, next) => {
   const startNs = process.hrtime.bigint();
   try {
@@ -154,6 +154,35 @@ router.post('/', authGuard, authorize('admin'), async (req, res, next) => {
   }
 });
 
+// PATCH /api/v1/doctors/:id (Doctor - toggle isAvailable)
+router.patch('/:id', authGuard, authorize('doctor'), async (req, res, next) => {
+  try {
+    const doctor = await Doctor.findById(req.params.id);
+    if (!doctor) {
+      return res.status(404).json({
+        success: false,
+        message: 'Doctor not found.',
+      });
+    }
+
+    if (typeof req.body?.isAvailable === 'boolean') {
+      doctor.isAvailable = req.body.isAvailable;
+    } else {
+      doctor.isAvailable = !doctor.isAvailable;
+    }
+
+    await doctor.save();
+    invalidateDoctorCache();
+
+    return res.status(200).json({
+      success: true,
+      data: doctor,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 // PATCH /api/v1/doctors/:id/availability (doctor or admin)
 router.patch(
   '/:id/availability',
@@ -195,4 +224,3 @@ router.patch(
 );
 
 module.exports = router;
-

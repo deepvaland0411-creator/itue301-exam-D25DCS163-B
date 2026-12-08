@@ -57,3 +57,7 @@ cd frontend && npm run build
 | Before (eager static import) | `345.80 kB` (`111.75 kB` gzip) | None (bundled in main JS) |
 | After (`React.lazy` + `Suspense`) | `342.14 kB` (`111.24 kB` gzip) | `4.96 kB` (`1.67 kB` gzip) — `dist/assets/DoctorPanel-CZKQs160.js` |
 
+## Richardson Maturity Model
+
+**Level 2 (HTTP Verbs & Status Codes):** The API exposes plural resource-oriented URIs (`/api/v1/doctors`, `/api/v1/appointments`) combined with appropriate HTTP methods (`GET`, `POST`, `PATCH`) and semantic HTTP status codes (`200`, `201`, `400`, `401`, `403`, `404`, `409`, `500`). It does not include HATEOAS hypermedia controls (`_links`) in responses, which keeps it at Level 2 rather than Level 3.
+

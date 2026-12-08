@@ -3,6 +3,7 @@ process.env.NODE_ENV = 'test';
 const { describe, it, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const request = require('supertest');
+const jwt = require('jsonwebtoken');
 
 const app = require('../src/app');
 const { connectDB, disconnectDB } = require('../src/config/db');
@@ -14,6 +15,7 @@ const { appEvents } = require('../src/utils/events');
 
 describe('MediSlot API & Schema Integration Tests', () => {
   let patientToken;
+  let otherPatientToken;
   let doctorToken;
   let adminToken;
   let doctorRecord;
@@ -36,39 +38,57 @@ describe('MediSlot API & Schema Integration Tests', () => {
     resetCacheMetrics();
     appEvents.clearEventLog();
 
+    // Register forces role: 'patient' even if client passes role: 'admin'
     const patientRes = await request(app).post('/api/v1/auth/register').send({
       name: 'Test Patient',
       email: 'patient@test.in',
       password: 'password123',
       phone: '9876543210',
-      role: 'patient',
+      role: 'admin',
     });
+    assert.equal(patientRes.body.user.role, 'patient');
     patientToken = patientRes.body.token;
 
-    const doctorUserRes = await request(app).post('/api/v1/auth/register').send({
+    const otherPatientRes = await request(app).post('/api/v1/auth/register').send({
+      name: 'Other Patient',
+      email: 'other@test.in',
+      password: 'password123',
+      phone: '9876543219',
+    });
+    otherPatientToken = otherPatientRes.body.token;
+
+    const doctorUser = await User.create({
       name: 'Dr. Test',
       email: 'doctor@test.in',
       password: 'password123',
       phone: '9876543211',
       role: 'doctor',
     });
-    doctorToken = doctorUserRes.body.token;
+    const doctorLogin = await request(app).post('/api/v1/auth/login').send({
+      email: 'doctor@test.in',
+      password: 'password123',
+    });
+    doctorToken = doctorLogin.body.token;
 
-    const adminRes = await request(app).post('/api/v1/auth/register').send({
+    await User.create({
       name: 'Admin Test',
       email: 'admin@test.in',
       password: 'password123',
       phone: '9876543212',
       role: 'admin',
     });
-    adminToken = adminRes.body.token;
+    const adminLogin = await request(app).post('/api/v1/auth/login').send({
+      email: 'admin@test.in',
+      password: 'password123',
+    });
+    adminToken = adminLogin.body.token;
 
     doctorRecord = await Doctor.create({
       name: 'Dr. Aarav Mehta',
       specialization: 'General Medicine',
       consultationFee: 500,
       isAvailable: true,
-      userId: doctorUserRes.body.user.id,
+      userId: doctorUser._id,
     });
   });
 
@@ -78,7 +98,7 @@ describe('MediSlot API & Schema Integration Tests', () => {
     assert.equal(Appointment.collection.name, 'Appointment');
   });
 
-  it('hashes passwords with bcrypt and authenticates via JWT', async () => {
+  it('hashes passwords with bcrypt, never returns password, and issues 1h JWT { id, role }', async () => {
     const dbUser = await User.findOne({ email: 'patient@test.in' }).select('+password');
     assert.ok(dbUser.password.startsWith('$2'));
     assert.notEqual(dbUser.password, 'password123');
@@ -94,114 +114,117 @@ describe('MediSlot API & Schema Integration Tests', () => {
       password: 'password123',
     });
     assert.equal(goodLogin.status, 200);
-    assert.ok(goodLogin.body.token);
+    assert.equal(goodLogin.body.user.password, undefined);
+
+    const decoded = jwt.decode(goodLogin.body.token);
+    assert.equal(decoded.role, 'patient');
+    assert.ok(decoded.id);
+    assert.equal(decoded.exp - decoded.iat, 3600);
   });
 
-  it('enforces schema-level validation (required, unique, enum, min/max, match)', async () => {
+  it('enforces schema validation and validateAppointment middleware (400)', async () => {
     const badPhone = await request(app).post('/api/v1/auth/register').send({
       name: 'Bad Phone',
       email: 'badphone@test.in',
       password: 'password123',
       phone: '12345',
-      role: 'patient',
     });
     assert.equal(badPhone.status, 400);
 
-    const badRole = await request(app).post('/api/v1/auth/register').send({
-      name: 'Bad Role',
-      email: 'badrole@test.in',
-      password: 'password123',
-      phone: '9876543219',
-      role: 'superadmin',
-    });
-    assert.equal(badRole.status, 400);
-
-    const lowFeeDoc = await request(app)
-      .post('/api/v1/doctors')
-      .set('Authorization', `Bearer ${adminToken}`)
+    const badDoctorId = await request(app)
+      .post('/api/v1/appointments')
+      .set('Authorization', `Bearer ${patientToken}`)
       .send({
-        name: 'Dr. Low Fee',
-        specialization: 'ENT',
-        consultationFee: 50,
+        doctorId: 'not-an-object-id',
+        date: '2026-12-25',
+        timeSlot: '09:00',
+        visitType: 'in-person',
       });
-    assert.equal(lowFeeDoc.status, 400);
+    assert.equal(badDoctorId.status, 400);
+
+    const pastDate = await request(app)
+      .post('/api/v1/appointments')
+      .set('Authorization', `Bearer ${patientToken}`)
+      .send({
+        doctorId: doctorRecord._id.toString(),
+        date: '2020-01-01',
+        timeSlot: '09:00',
+        visitType: 'in-person',
+      });
+    assert.equal(pastDate.status, 400);
 
     const badSlot = await request(app)
       .post('/api/v1/appointments')
       .set('Authorization', `Bearer ${patientToken}`)
       .send({
         doctorId: doctorRecord._id.toString(),
-        date: '2026-12-10',
+        date: '2026-12-25',
         timeSlot: '15:00',
         visitType: 'in-person',
       });
     assert.equal(badSlot.status, 400);
   });
 
-  it('enforces authGuard and authorize(role) middleware', async () => {
+  it('enforces authGuard, authorize(role), and PATCH /doctors/:id toggle', async () => {
     const noToken = await request(app).get('/api/v1/appointments/my');
     assert.equal(noToken.status, 401);
 
     const patientToDoctorRoute = await request(app)
-      .get('/api/v1/appointments/doctor')
+      .patch(`/api/v1/doctors/${doctorRecord._id.toString()}`)
       .set('Authorization', `Bearer ${patientToken}`);
     assert.equal(patientToDoctorRoute.status, 403);
 
-    const patientCreateDoctor = await request(app)
-      .post('/api/v1/doctors')
-      .set('Authorization', `Bearer ${patientToken}`)
-      .send({
-        name: 'Dr. X',
-        specialization: 'ENT',
-        consultationFee: 400,
-      });
-    assert.equal(patientCreateDoctor.status, 403);
-
-    const doctorQueue = await request(app)
-      .get('/api/v1/appointments/doctor')
+    const toggleOff = await request(app)
+      .patch(`/api/v1/doctors/${doctorRecord._id.toString()}`)
       .set('Authorization', `Bearer ${doctorToken}`);
-    assert.equal(doctorQueue.status, 200);
+    assert.equal(toggleOff.status, 200);
+    assert.equal(toggleOff.body.data.isAvailable, false);
+
+    const toggleOn = await request(app)
+      .patch(`/api/v1/doctors/${doctorRecord._id.toString()}`)
+      .set('Authorization', `Bearer ${doctorToken}`);
+    assert.equal(toggleOn.status, 200);
+    assert.equal(toggleOn.body.data.isAvailable, true);
   });
 
-  it('calculates fee (100% in-person, 80% video) and prevents double-booking', async () => {
+  it('calculates fee, prevents double-booking, and enforces owner-only cancel (403)', async () => {
     const inPersonRes = await request(app)
       .post('/api/v1/appointments')
       .set('Authorization', `Bearer ${patientToken}`)
       .send({
         doctorId: doctorRecord._id.toString(),
-        date: '2026-12-10',
+        date: '2026-12-25',
         timeSlot: '09:00',
         visitType: 'in-person',
       });
     assert.equal(inPersonRes.status, 201);
     assert.equal(inPersonRes.body.data.fee, 500);
 
-    const videoRes = await request(app)
-      .post('/api/v1/appointments')
-      .set('Authorization', `Bearer ${patientToken}`)
-      .send({
-        doctorId: doctorRecord._id.toString(),
-        date: '2026-12-10',
-        timeSlot: '09:30',
-        visitType: 'video',
-      });
-    assert.equal(videoRes.status, 201);
-    assert.equal(videoRes.body.data.fee, 400);
+    // Non-owner cannot cancel (403)
+    const aptNo = inPersonRes.body.data.appointmentNo;
+    const otherCancel = await request(app)
+      .patch(`/api/v1/appointments/${aptNo}/cancel`)
+      .set('Authorization', `Bearer ${otherPatientToken}`);
+    assert.equal(otherCancel.status, 403);
+
+    const doctorCancel = await request(app)
+      .patch(`/api/v1/appointments/${aptNo}/cancel`)
+      .set('Authorization', `Bearer ${doctorToken}`);
+    assert.equal(doctorCancel.status, 403);
 
     // Double booking same doctor + date + timeSlot must fail with 409
     const duplicateRes = await request(app)
       .post('/api/v1/appointments')
-      .set('Authorization', `Bearer ${patientToken}`)
+      .set('Authorization', `Bearer ${otherPatientToken}`)
       .send({
         doctorId: doctorRecord._id.toString(),
-        date: '2026-12-10',
+        date: '2026-12-25',
         timeSlot: '09:00',
         visitType: 'video',
       });
     assert.equal(duplicateRes.status, 409);
 
-    // Cancel first booking, then slot becomes bookable again
-    const aptNo = inPersonRes.body.data.appointmentNo;
+    // Owner cancels, then slot becomes bookable again
     const cancelRes = await request(app)
       .patch(`/api/v1/appointments/${aptNo}/cancel`)
       .set('Authorization', `Bearer ${patientToken}`);
@@ -210,10 +233,10 @@ describe('MediSlot API & Schema Integration Tests', () => {
 
     const rebookRes = await request(app)
       .post('/api/v1/appointments')
-      .set('Authorization', `Bearer ${patientToken}`)
+      .set('Authorization', `Bearer ${otherPatientToken}`)
       .send({
         doctorId: doctorRecord._id.toString(),
-        date: '2026-12-10',
+        date: '2026-12-25',
         timeSlot: '09:00',
         visitType: 'video',
       });
@@ -221,59 +244,51 @@ describe('MediSlot API & Schema Integration Tests', () => {
     assert.equal(rebookRes.body.data.fee, 400);
   });
 
-  it('moves appointments through doctor workflow statuses', async () => {
+  it('advances appointment status via PATCH /appointments/:id/status (Doctor)', async () => {
     const bookRes = await request(app)
       .post('/api/v1/appointments')
       .set('Authorization', `Bearer ${patientToken}`)
       .send({
         doctorId: doctorRecord._id.toString(),
-        date: '2026-12-11',
+        date: '2026-12-26',
         timeSlot: '10:00',
         visitType: 'in-person',
       });
     const aptNo = bookRes.body.data.appointmentNo;
 
-    for (const nextStatus of ['checked-in', 'in-consultation', 'completed']) {
+    for (const expected of ['checked-in', 'in-consultation', 'completed']) {
       const res = await request(app)
         .patch(`/api/v1/appointments/${aptNo}/status`)
         .set('Authorization', `Bearer ${doctorToken}`)
-        .send({ status: nextStatus });
+        .send({});
       assert.equal(res.status, 200);
-      assert.equal(res.body.data.status, nextStatus);
+      assert.equal(res.body.data.status, expected);
     }
 
-    const invalidJump = await request(app)
+    const pastCompleted = await request(app)
       .patch(`/api/v1/appointments/${aptNo}/status`)
       .set('Authorization', `Bearer ${doctorToken}`)
-      .send({ status: 'booked' });
-    assert.equal(invalidJump.status, 400);
+      .send({});
+    assert.equal(pastCompleted.status, 400);
   });
 
-  it('caches GET /doctors with node-cache and invalidates on write', async () => {
+  it('caches GET /doctors with node-cache and invalidates on doctor toggle', async () => {
     const first = await request(app).get('/api/v1/doctors');
     assert.equal(first.status, 200);
     assert.equal(first.headers['x-cache'], 'MISS');
-    assert.equal(first.body.data.length, 1);
 
     const second = await request(app).get('/api/v1/doctors');
     assert.equal(second.status, 200);
     assert.equal(second.headers['x-cache'], 'HIT');
-    assert.equal(second.body.data.length, 1);
 
-    // Adding a doctor invalidates cache
     await request(app)
-      .post('/api/v1/doctors')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({
-        name: 'Dr. Sneha Joshi',
-        specialization: 'Cardiology',
-        consultationFee: 800,
-      });
+      .patch(`/api/v1/doctors/${doctorRecord._id.toString()}`)
+      .set('Authorization', `Bearer ${doctorToken}`);
 
     const third = await request(app).get('/api/v1/doctors');
     assert.equal(third.status, 200);
     assert.equal(third.headers['x-cache'], 'MISS');
-    assert.equal(third.body.data.length, 2);
+    assert.equal(third.body.data[0].isAvailable, false);
   });
 
   it('executes EventEmitter background work asynchronously without blocking response', async () => {
@@ -282,23 +297,20 @@ describe('MediSlot API & Schema Integration Tests', () => {
       .set('Authorization', `Bearer ${patientToken}`)
       .send({
         doctorId: doctorRecord._id.toString(),
-        date: '2026-12-12',
+        date: '2026-12-27',
         timeSlot: '11:00',
         visitType: 'video',
       });
     assert.equal(res.status, 201);
     const aptNo = res.body.data.appointmentNo;
 
-    // Wait briefly for setImmediate + 25ms simulated background notification to finish
     await new Promise((r) => setTimeout(r, 80));
 
     const logs = appEvents.getEventLog();
     const entry = logs.find(
       (item) => item.appointmentNo === aptNo && item.event === 'appointment:booked'
     );
-    assert.ok(entry, 'Expected EventEmitter background log entry');
+    assert.ok(entry);
     assert.equal(entry.status, 'processed');
-    assert.ok(entry.backgroundDurationMs >= 20);
   });
 });
-

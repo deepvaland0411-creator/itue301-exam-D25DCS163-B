@@ -9,16 +9,16 @@ function signToken(user) {
   return jwt.sign(
     { id: user._id.toString(), role: user.role },
     getJwtSecret(),
-    { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
+    { expiresIn: '1h' }
   );
 }
 
-// POST /api/v1/auth/register
+// POST /api/v1/auth/register (Public - forces role: 'patient')
 router.post('/register', async (req, res, next) => {
   try {
-    const { name, email, password, phone, role } = req.body;
+    const { name, email, password, phone } = req.body;
 
-    const existing = await User.findOne({ email: email?.toLowerCase?.() });
+    const existing = await User.findOne({ email: email?.toLowerCase?.().trim() });
     if (existing) {
       return res.status(409).json({
         success: false,
@@ -31,7 +31,7 @@ router.post('/register', async (req, res, next) => {
       email,
       password,
       phone,
-      role: role || 'patient',
+      role: 'patient',
     });
 
     const token = signToken(user);
@@ -51,7 +51,7 @@ router.post('/register', async (req, res, next) => {
   }
 });
 
-// POST /api/v1/auth/login
+// POST /api/v1/auth/login (Public - 1h JWT { id, role })
 router.post('/login', async (req, res, next) => {
   try {
     const { email, password } = req.body;
@@ -79,7 +79,7 @@ router.post('/login', async (req, res, next) => {
     }
 
     const token = signToken(user);
-    return res.json({
+    return res.status(200).json({
       success: true,
       token,
       user: {
@@ -96,12 +96,28 @@ router.post('/login', async (req, res, next) => {
 });
 
 // GET /api/v1/auth/me
-router.get('/me', authGuard, (req, res) => {
-  return res.json({
-    success: true,
-    user: req.user,
-  });
+router.get('/me', authGuard, async (req, res, next) => {
+  try {
+    const user = await User.findById(req.user.id).select('_id name email phone role');
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found.',
+      });
+    }
+    return res.status(200).json({
+      success: true,
+      user: {
+        id: user._id.toString(),
+        name: user.name,
+        email: user.email,
+        phone: user.phone,
+        role: user.role,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
 });
 
 module.exports = router;
-
