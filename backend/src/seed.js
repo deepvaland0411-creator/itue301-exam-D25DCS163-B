@@ -1,6 +1,8 @@
+require('dotenv').config();
 const User = require('./models/User');
 const Doctor = require('./models/Doctor');
 const Appointment = require('./models/Appointment');
+const { normalizeDateToMidnightUTC } = require('./utils/constants');
 
 async function seedDatabase() {
   const userCount = await User.countDocuments();
@@ -76,54 +78,54 @@ async function seedDatabase() {
     },
   ]);
 
-  const today = new Date().toISOString().split('T')[0];
+  const todayUTC = normalizeDateToMidnightUTC(new Date());
 
   await Appointment.create([
     {
-      appointmentNo: 'APT-1001',
+      appointmentNo: 'MS1000000000001',
       patientId: patient._id,
       doctorId: doctors[0]._id,
-      date: today,
+      date: todayUTC,
       timeSlot: '09:00',
       visitType: 'in-person',
       fee: 500,
       status: 'booked',
     },
     {
-      appointmentNo: 'APT-1002',
+      appointmentNo: 'MS1000000000002',
       patientId: patient._id,
       doctorId: doctors[1]._id,
-      date: today,
+      date: todayUTC,
       timeSlot: '10:00',
       visitType: 'video',
       fee: 640,
       status: 'checked-in',
     },
     {
-      appointmentNo: 'APT-1003',
+      appointmentNo: 'MS1000000000003',
       patientId: patient2._id,
       doctorId: doctors[0]._id,
-      date: today,
+      date: todayUTC,
       timeSlot: '10:30',
       visitType: 'video',
       fee: 400,
       status: 'in-consultation',
     },
     {
-      appointmentNo: 'APT-1004',
+      appointmentNo: 'MS1000000000004',
       patientId: patient._id,
       doctorId: doctors[2]._id,
-      date: today,
+      date: todayUTC,
       timeSlot: '11:00',
       visitType: 'in-person',
       fee: 600,
       status: 'completed',
     },
     {
-      appointmentNo: 'APT-1005',
+      appointmentNo: 'MS1000000000005',
       patientId: patient._id,
       doctorId: doctors[3]._id,
-      date: today,
+      date: todayUTC,
       timeSlot: '11:30',
       visitType: 'video',
       fee: 360,
@@ -134,5 +136,16 @@ async function seedDatabase() {
   console.log('Seeded initial MediSlot users, doctors, and appointments.');
 }
 
-module.exports = { seedDatabase };
+if (require.main === module) {
+  const { connectDB, disconnectDB } = require('./config/db');
+  connectDB()
+    .then(() => seedDatabase())
+    .then(() => disconnectDB())
+    .then(() => process.exit(0))
+    .catch((err) => {
+      console.error('Seed failed:', err);
+      process.exit(1);
+    });
+}
 
+module.exports = { seedDatabase };

@@ -3,6 +3,7 @@ const {
   ALLOWED_TIME_SLOTS,
   VISIT_TYPES,
   APPOINTMENT_STATUSES,
+  normalizeDateToMidnightUTC,
 } = require('../utils/constants');
 
 const appointmentSchema = new mongoose.Schema(
@@ -12,7 +13,6 @@ const appointmentSchema = new mongoose.Schema(
       required: [true, 'Appointment number is required'],
       unique: true,
       trim: true,
-      match: [/^APT-\d{4,}$/, 'Appointment number must match format APT-1001'],
     },
     patientId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -25,9 +25,9 @@ const appointmentSchema = new mongoose.Schema(
       required: [true, 'Doctor reference is required'],
     },
     date: {
-      type: String,
+      type: Date,
       required: [true, 'Appointment date is required'],
-      match: [/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format'],
+      set: normalizeDateToMidnightUTC,
     },
     timeSlot: {
       type: String,
@@ -44,12 +44,12 @@ const appointmentSchema = new mongoose.Schema(
         values: VISIT_TYPES,
         message: 'Visit type must be in-person or video',
       },
+      default: 'in-person',
     },
     fee: {
       type: Number,
       required: [true, 'Fee is required'],
-      min: [80, 'Fee must be at least ₹80'],
-      max: [10000, 'Fee cannot exceed ₹10000'],
+      min: [0, 'Fee cannot be negative'],
     },
     status: {
       type: String,
@@ -66,7 +66,7 @@ const appointmentSchema = new mongoose.Schema(
   }
 );
 
-// Prevent double-booking the same doctor on the same date & timeSlot unless previous booking was cancelled
+// Prevent double-booking active appointments & speed up slot/patient queries
 appointmentSchema.index(
   { doctorId: 1, date: 1, timeSlot: 1 },
   {
@@ -76,5 +76,7 @@ appointmentSchema.index(
     },
   }
 );
+
+appointmentSchema.index({ patientId: 1, date: -1 });
 
 module.exports = mongoose.model('Appointment', appointmentSchema, 'Appointment');

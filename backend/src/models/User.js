@@ -29,7 +29,7 @@ const userSchema = new mongoose.Schema(
       type: String,
       required: [true, 'Phone number is required'],
       trim: true,
-      match: [/^[6-9]\d{9}$/, 'Phone must be a valid 10-digit Indian mobile number'],
+      match: [/^\d{10}$/, 'Phone must be a valid 10-digit number'],
     },
     role: {
       type: String,
@@ -64,4 +64,3 @@ userSchema.methods.comparePassword = async function comparePassword(candidatePas
 };
 
 module.exports = mongoose.model('User', userSchema, 'User');
-

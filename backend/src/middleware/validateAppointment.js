@@ -23,7 +23,7 @@ function isValidNonPastDate(dateStr) {
  * Validates POST /api/v1/appointments body before database calls.
  */
 function validateAppointment(req, res, next) {
-  const { doctorId, date, timeSlot, visitType } = req.body || {};
+  const { doctorId, date, timeSlot, visitType = 'in-person' } = req.body || {};
 
   if (!doctorId || !mongoose.isValidObjectId(doctorId)) {
     return res.status(400).json({
@@ -53,8 +53,8 @@ function validateAppointment(req, res, next) {
     });
   }
 
+  req.body.visitType = visitType;
   return next();
 }
 
 module.exports = validateAppointment;
-

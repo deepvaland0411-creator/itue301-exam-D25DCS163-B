@@ -13,7 +13,10 @@ async function connectDB() {
 
   const useMemoryOnly =
     process.env.NODE_ENV === 'test' || process.env.USE_MEMORY_DB === 'true';
-  const mongoUri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/medislot';
+  const mongoUri =
+    process.env.MONGO_URI ||
+    process.env.MONGODB_URI ||
+    'mongodb://127.0.0.1:27017/medislot';
   const allowFallback = process.env.USE_MEMORY_DB_FALLBACK !== 'false';
   const isAtlasUri = mongoUri.startsWith('mongodb+srv://');
 

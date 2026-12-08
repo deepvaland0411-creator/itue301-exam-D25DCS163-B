@@ -3,6 +3,7 @@ const Doctor = require('../models/Doctor');
 const Appointment = require('../models/Appointment');
 const { authGuard } = require('../middleware/authGuard');
 const authorize = require('../middleware/authorize');
+const { normalizeDateToMidnightUTC } = require('../utils/constants');
 const {
   cache,
   recordCacheTiming,
@@ -114,9 +115,10 @@ router.get('/:id/booked-slots', async (req, res, next) => {
       });
     }
 
+    const normalizedDate = normalizeDateToMidnightUTC(date);
     const activeAppointments = await Appointment.find({
       doctorId: req.params.id,
-      date,
+      date: normalizedDate,
       status: { $ne: 'cancelled' },
     })
       .select('timeSlot -_id')

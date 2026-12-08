@@ -21,13 +21,46 @@ const APPOINTMENT_STATUSES = [
 
 const USER_ROLES = ['patient', 'doctor', 'admin'];
 
-const STATUS_TRANSITIONS = {
-  booked: ['checked-in', 'cancelled'],
-  'checked-in': ['in-consultation', 'cancelled'],
-  'in-consultation': ['completed'],
-  completed: [],
-  cancelled: [],
+const FORWARD_STATUS_TRANSITIONS = {
+  booked: 'checked-in',
+  'checked-in': 'in-consultation',
+  'in-consultation': 'completed',
 };
+
+/**
+ * Normalizes a YYYY-MM-DD string or Date object to midnight UTC Date.
+ */
+function normalizeDateToMidnightUTC(dateInput) {
+  if (dateInput instanceof Date) {
+    if (Number.isNaN(dateInput.getTime())) return dateInput;
+    return new Date(
+      Date.UTC(
+        dateInput.getUTCFullYear(),
+        dateInput.getUTCMonth(),
+        dateInput.getUTCDate()
+      )
+    );
+  }
+  if (typeof dateInput === 'string') {
+    const match = dateInput.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (match) {
+      return new Date(
+        Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+      );
+    }
+    const parsed = new Date(dateInput);
+    if (!Number.isNaN(parsed.getTime())) {
+      return new Date(
+        Date.UTC(
+          parsed.getUTCFullYear(),
+          parsed.getUTCMonth(),
+          parsed.getUTCDate()
+        )
+      );
+    }
+  }
+  return dateInput;
+}
 
 /**
  * Computes payable fee: full consultationFee for in-person, 80% rounded to nearest rupee for video.
@@ -46,7 +79,7 @@ module.exports = {
   VISIT_TYPES,
   APPOINTMENT_STATUSES,
   USER_ROLES,
-  STATUS_TRANSITIONS,
+  FORWARD_STATUS_TRANSITIONS,
+  normalizeDateToMidnightUTC,
   calculateFee,
 };
-

@@ -20,7 +20,7 @@ const doctorSchema = new mongoose.Schema(
       type: Number,
       required: [true, 'Consultation fee is required'],
       min: [100, 'Consultation fee must be at least ₹100'],
-      max: [10000, 'Consultation fee cannot exceed ₹10000'],
+      max: [5000, 'Consultation fee cannot exceed ₹5000'],
     },
     isAvailable: {
       type: Boolean,
@@ -38,4 +38,3 @@ const doctorSchema = new mongoose.Schema(
 );
 
 module.exports = mongoose.model('Doctor', doctorSchema, 'Doctor');
-
