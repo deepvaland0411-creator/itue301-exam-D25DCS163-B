@@ -13,6 +13,8 @@ const Doctor = require('../src/models/Doctor');
 const Appointment = require('../src/models/Appointment');
 const { cache, resetCacheMetrics } = require('../src/utils/cache');
 const { appEvents } = require('../src/utils/events');
+const appointmentEvents = require('../src/events/appointmentEvents');
+const { registerReminderListener } = require('../src/listeners/reminderListener');
 
 describe('MediSlot API, Schema & Business Rule Tests', () => {
   let patientToken;
@@ -23,6 +25,7 @@ describe('MediSlot API, Schema & Business Rule Tests', () => {
   let unavailableDoctor;
 
   before(async () => {
+    registerReminderListener(25);
     await connectDB();
     await Appointment.syncIndexes();
     await User.syncIndexes();
@@ -316,10 +319,11 @@ describe('MediSlot API, Schema & Business Rule Tests', () => {
     assert.ok(b2.body.data._id);
   });
 
-  it('caches GET /doctors with node-cache and invalidates on toggle', async () => {
+  it('caches GET /doctors under doctors:all with node-cache and invalidates on toggle', async () => {
     const first = await request(app).get('/api/v1/doctors');
     assert.equal(first.status, 200);
     assert.equal(first.headers['x-cache'], 'MISS');
+    assert.ok(cache.keys().includes('doctors:all'));
 
     const second = await request(app).get('/api/v1/doctors');
     assert.equal(second.status, 200);
@@ -329,12 +333,14 @@ describe('MediSlot API, Schema & Business Rule Tests', () => {
       .patch(`/api/v1/doctors/${doctorRecord._id.toString()}`)
       .set('Authorization', `Bearer ${doctorToken}`);
 
+    assert.equal(cache.get('doctors:all'), undefined);
+
     const third = await request(app).get('/api/v1/doctors');
     assert.equal(third.status, 200);
     assert.equal(third.headers['x-cache'], 'MISS');
   });
 
-  it('executes EventEmitter background work asynchronously without blocking response', async () => {
+  it('executes EventEmitter reminder asynchronously without blocking response', async () => {
     const res = await request(app)
       .post('/api/v1/appointments')
       .set('Authorization', `Bearer ${patientToken}`)
@@ -355,5 +361,11 @@ describe('MediSlot API, Schema & Business Rule Tests', () => {
     );
     assert.ok(entry);
     assert.equal(entry.status, 'processed');
+
+    const reminder = appointmentEvents.reminderHistory.find(
+      (item) => item.appointmentNo === aptNo
+    );
+    assert.ok(reminder);
+    assert.equal(reminder.status, 'sent');
   });
 });

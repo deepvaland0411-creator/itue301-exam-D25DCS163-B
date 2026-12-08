@@ -61,3 +61,18 @@ cd frontend && npm run build
 
 **Level 2 (HTTP Verbs & Status Codes):** The API exposes plural resource-oriented URIs (`/api/v1/doctors`, `/api/v1/appointments`) combined with appropriate HTTP methods (`GET`, `POST`, `PATCH`) and semantic HTTP status codes (`200`, `201`, `400`, `401`, `403`, `404`, `409`, `500`). It does not include HATEOAS hypermedia controls (`_links`) in responses, which keeps it at Level 2 rather than Level 3.
 
+## Doctor Cache Benchmark (`GET /api/v1/doctors`)
+
+| Request | Cache `MISS` (ms) | Cache `HIT` (ms) |
+| --- | --- | --- |
+| Run 1 | `2.890` | `0.087` |
+| Run 2 | `1.323` | `0.035` |
+| Run 3 | `1.281` | `0.035` |
+| **Average** | **`1.831`** | **`0.052`** |
+
+Serving `doctors:all` from `node-cache` cuts average server response time by ~35× (`1.831 ms` down to `0.052 ms` locally, and avoids ~40–50 ms remote MongoDB Atlas round-trips) by skipping database queries and Mongoose serialization on repeated reads.
+
+## Scaling Analysis
+
+Across 3 load-balanced backend instances, (1) per-process `node-cache` goes stale when one instance mutates a doctor and only invalidates its own memory, so it should be replaced with a shared **Redis** cache; (2) an in-process `EventEmitter` loses pending 2s SMS reminders if an instance restarts or scales down, so background jobs should move to a durable message broker/queue like **BullMQ (Redis)** or **RabbitMQ**; and (3) separate app-level slot-clash `findOne` checks across instances can race concurrently unless backed by MongoDB's **partial unique compound index** (`{ doctorId, date, timeSlot }`) or an atomic distributed lock. Keeping cache, job queues, and slot-uniqueness constraints externalized in Redis/MongoDB ensures every Express instance remains **stateless** and horizontally scalable.
+

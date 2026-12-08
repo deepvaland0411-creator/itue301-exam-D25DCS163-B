@@ -4,10 +4,12 @@ const http = require('node:http');
 const app = require('../src/app');
 const { connectDB, disconnectDB } = require('../src/config/db');
 const { seedDatabase } = require('../src/seed');
-const { cache, getCacheMetrics, resetCacheMetrics } = require('../src/utils/cache');
-const { appEvents } = require('../src/utils/events');
+const { cache, resetCacheMetrics } = require('../src/utils/cache');
+const { registerReminderListener } = require('../src/listeners/reminderListener');
+const appointmentEvents = require('../src/events/appointmentEvents');
 
 async function main() {
+  registerReminderListener(2000);
   await connectDB();
   await seedDatabase();
 
@@ -17,26 +19,44 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${port}/api/v1`;
 
   try {
-    cache.flushAll();
     resetCacheMetrics();
 
-    // 1. Measure node-cache MISS vs HIT
-    const missRes = await fetch(`${baseUrl}/doctors`);
-    const missHeader = missRes.headers.get('x-cache');
-    const missMs = Number(missRes.headers.get('x-response-time-ms'));
-    await missRes.json();
-
-    const hitTimes = [];
-    for (let i = 0; i < 5; i += 1) {
-      const hitRes = await fetch(`${baseUrl}/doctors`);
-      hitTimes.push({
-        cache: hitRes.headers.get('x-cache'),
-        ms: Number(hitRes.headers.get('x-response-time-ms')),
+    // Measure 3 MISSes (del 'doctors:all' before each) and 3 HITs
+    const misses = [];
+    for (let i = 0; i < 3; i += 1) {
+      cache.del('doctors:all');
+      const t0 = process.hrtime.bigint();
+      const res = await fetch(`${baseUrl}/doctors`);
+      const wallMs = Number(process.hrtime.bigint() - t0) / 1e6;
+      await res.json();
+      misses.push({
+        header: res.headers.get('x-cache'),
+        serverMs: Number(res.headers.get('x-response-time-ms')),
+        wallMs: Number(wallMs.toFixed(3)),
       });
-      await hitRes.json();
     }
 
-    // 2. Measure EventEmitter non-blocking booking response vs background task completion
+    const hits = [];
+    for (let i = 0; i < 3; i += 1) {
+      const t0 = process.hrtime.bigint();
+      const res = await fetch(`${baseUrl}/doctors`);
+      const wallMs = Number(process.hrtime.bigint() - t0) / 1e6;
+      await res.json();
+      hits.push({
+        header: res.headers.get('x-cache'),
+        serverMs: Number(res.headers.get('x-response-time-ms')),
+        wallMs: Number(wallMs.toFixed(3)),
+      });
+    }
+
+    const avgMiss = Number(
+      (misses.reduce((s, r) => s + r.serverMs, 0) / misses.length).toFixed(3)
+    );
+    const avgHit = Number(
+      (hits.reduce((s, r) => s + r.serverMs, 0) / hits.length).toFixed(3)
+    );
+
+    // Measure non-blocking POST /appointments vs 2s background reminder
     const loginRes = await fetch(`${baseUrl}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -60,34 +80,22 @@ async function main() {
       },
       body: JSON.stringify({
         doctorId,
-        date: '2026-12-20',
+        date: '2026-12-30',
         timeSlot: '12:00',
         visitType: 'video',
       }),
     });
     const bookJson = await bookRes.json();
     const httpResponseMs = Number(process.hrtime.bigint() - bookStart) / 1e6;
-    const responseReturnedAt = new Date().toISOString();
 
-    // Allow background EventEmitter task to finish
-    await new Promise((r) => setTimeout(r, 80));
+    console.log('=== TASK 5 MEASURED BENCHMARK ===');
+    console.log('MISS runs (ms):', misses.map((m) => m.serverMs), 'Avg:', avgMiss);
+    console.log('HIT runs (ms):', hits.map((h) => h.serverMs), 'Avg:', avgHit);
+    console.log(`POST /appointments returned ${bookRes.status} in ${httpResponseMs.toFixed(2)} ms`);
 
-    const eventEntry = appEvents
-      .getEventLog()
-      .find((e) => e.appointmentNo === bookJson.data.appointmentNo);
-
-    console.log('=== MEDISLOT MEASURED EVIDENCE ===');
-    console.log('1) node-cache GET /api/v1/doctors:');
-    console.log(`   MISS -> X-Cache: ${missHeader}, Server-Time: ${missMs} ms`);
-    console.log(
-      `   HITS -> ${hitTimes.map((h) => `${h.cache}:${h.ms}ms`).join(', ')}`
-    );
-    console.log('   Cache Metrics:', JSON.stringify(getCacheMetrics()));
-    console.log('2) EventEmitter Non-Blocking Background Work:');
-    console.log(
-      `   Booking HTTP Response: ${httpResponseMs.toFixed(2)} ms (returned at ${responseReturnedAt})`
-    );
-    console.log('   Background Event Log:', JSON.stringify(eventEntry));
+    // Wait 2.2s so 2s simulated SMS reminder logs [REMINDER] start -> [REMINDER] done
+    await new Promise((r) => setTimeout(r, 2200));
+    console.log('Reminder history:', JSON.stringify(appointmentEvents.reminderHistory[0]));
   } finally {
     server.close();
     await disconnectDB();
@@ -98,4 +106,3 @@ main().catch((err) => {
   console.error(err);
   process.exit(1);
 });
-

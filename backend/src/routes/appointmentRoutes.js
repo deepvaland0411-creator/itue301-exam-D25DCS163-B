@@ -11,6 +11,7 @@ const {
   normalizeDateToMidnightUTC,
 } = require('../utils/constants');
 const { appEvents } = require('../utils/events');
+const appointmentEvents = require('../events/appointmentEvents');
 
 const router = express.Router();
 
@@ -85,12 +86,21 @@ router.post(
         { path: 'patientId', select: 'name email phone' },
       ]);
 
+      const formattedDate = appointment.date.toISOString().split('T')[0];
+
+      appointmentEvents.emit('appointment-booked', {
+        appointmentNo: appointment.appointmentNo,
+        doctorName: doctor.name,
+        date: formattedDate,
+        timeSlot: appointment.timeSlot,
+      });
+
       appEvents.emit('appointment:booked', {
         appointmentNo: appointment.appointmentNo,
         patientId: req.user.id,
         doctorId: doctor._id.toString(),
         doctorName: doctor.name,
-        date: appointment.date.toISOString().split('T')[0],
+        date: formattedDate,
         timeSlot: appointment.timeSlot,
         visitType: appointment.visitType,
         fee: appointment.fee,

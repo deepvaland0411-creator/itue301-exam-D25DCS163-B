@@ -17,7 +17,10 @@ router.get('/', async (req, res, next) => {
   const startNs = process.hrtime.bigint();
   try {
     const { specialization, available } = req.query;
-    const cacheKey = `doctors:list:${specialization || 'all'}:${available || 'all'}`;
+    const cacheKey =
+      !specialization && !available
+        ? 'doctors:all'
+        : `doctors:list:${specialization || 'all'}:${available || 'all'}`;
 
     const cachedDoctors = cache.get(cacheKey);
     if (cachedDoctors) {
@@ -44,7 +47,7 @@ router.get('/', async (req, res, next) => {
     }
 
     const doctors = await Doctor.find(filter).sort({ name: 1 }).lean();
-    cache.set(cacheKey, doctors);
+    cache.set(cacheKey, doctors, 60);
 
     const durationMs = Number(process.hrtime.bigint() - startNs) / 1e6;
     recordCacheTiming('MISS', durationMs);
@@ -174,6 +177,7 @@ router.patch('/:id', authGuard, authorize('doctor'), async (req, res, next) => {
     }
 
     await doctor.save();
+    cache.del('doctors:all');
     invalidateDoctorCache();
 
     return res.status(200).json({

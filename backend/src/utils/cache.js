@@ -43,6 +43,7 @@ function getCacheMetrics() {
 }
 
 function invalidateDoctorCache() {
+  cache.del('doctors:all');
   const keys = cache.keys().filter((k) => k.startsWith('doctors:'));
   if (keys.length > 0) {
     cache.del(keys);
